@@ -46,6 +46,40 @@ _sshRemote_peer_ip() {
   printf '%s\n' "$peer_ip"
 }
 
+# Prints a reminder to stderr only when the WSL tailscaled reports that it is
+# logged out or stopped; prints nothing (and returns 1) otherwise.
+_sshRemote_tailscale_hint() {
+  command -v tailscale >/dev/null 2>&1 || return 1
+  local state prefs up_cmd='sudo tailscale up'
+  state=$(tailscale status --json 2>/dev/null |
+    sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | sed -n '1p')
+
+  # tailscale up refuses to run unless every non-default setting is restated,
+  # so carry over the ones this machine uses.
+  prefs=$(tailscale debug prefs 2>/dev/null)
+  grep -q '"ShieldsUp": *true' <<<"$prefs" && up_cmd+=' --shields-up'
+  grep -q '"RunSSH": *true' <<<"$prefs" && up_cmd+=' --ssh'
+
+  case "$state" in
+  NeedsLogin)
+    printf '%s\n' \
+      'sshRemote: hint: this machine'"'"'s Tailscale is logged out (BackendState=NeedsLogin).' \
+      "  Log in with: $up_cmd" >&2
+    ;;
+  Stopped)
+    printf '%s\n' \
+      'sshRemote: hint: this machine'"'"'s Tailscale is stopped (BackendState=Stopped).' \
+      "  Start it with: $up_cmd" >&2
+    ;;
+  NeedsMachineAuth)
+    printf '%s\n' \
+      'sshRemote: hint: this machine is waiting for admin approval in the Tailscale console.' >&2
+    ;;
+  *) return 1 ;;
+  esac
+  printf '%s\n' '  (If tailscale up lists more flags to restate, rerun it with those.)' >&2
+}
+
 _sshRemote_usage() {
   cat <<'EOF'
 Usage: sshRemote [--check] [--direct] user@host [session_name]
@@ -181,6 +215,7 @@ sshRemote() {
       '  Check the Windows Tailscale app is connected, then retry.' \
       '  To inspect without launching tmux: sshRemote --check user@host' \
       '  To force the ordinary SSH path: sshRemote --direct user@host'
+    _sshRemote_tailscale_hint
     return 1
   fi
 
@@ -229,6 +264,7 @@ sshRemote() {
   else
     printf 'SSH diagnostic log: %s\n' "$log_file" >&2
   fi
+  _sshRemote_tailscale_hint
   return 1
 }
 
